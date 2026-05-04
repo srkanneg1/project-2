@@ -1,0 +1,210 @@
+---
+title: "GDP and Volunteer Count's Effect on Cleanup Efficiency"
+format: 
+  dashboard:
+    orientation: columns
+    theme: superhero
+    logo: logo.png
+    nav-buttons:
+      - icon: github
+        href: https://github.com/srkanneg1/project-1
+      - icon: instagram
+        href: https://www.instagram.com/breakfreefromplastic/
+      - icon: envelope
+        href: mailto:news@breakfreefromplastic.org
+embed-resources: true
+---
+
+```{r}
+api_key <- "INSERT API KEY HERE"
+library(httr)
+library(tidyjson)
+library(jsonlite)
+library(tidyverse)
+library(glue)
+library(countrycode)
+library(ggplot2)
+library(knitr)
+library(kableExtra)
+library(gt)
+library(scales)
+library(ggalluvial)
+library(httr2)
+
+tuesdata <- tidytuesdayR::tt_load('2021-01-26')
+tuesdata <- tidytuesdayR::tt_load(2021, week = 5)
+plastics <- tuesdata$plastics
+
+get_region <- function(region) {
+  url <- glue("https://restcountries.com/v3.1/region/{region}?fields=name,population,region")
+
+  res <- GET(url)
+  stop_for_status(res)
+
+  txt <- content(res, as = "text", encoding = "UTF-8")
+  df <- fromJSON(txt, flatten = TRUE)
+
+  as_tibble(df) %>%
+    transmute(
+      country_api = coalesce(name.common, name.official),
+      region = region,
+      population = population
+    )
+}
+
+region_list <- c("africa","americas","asia","europe","oceania")
+
+country_region_lookup <- map_dfr(region_list, get_region)
+
+plastic_data_clean <- plastics %>%
+  mutate(
+    country_clean = str_squish(country),
+    country_clean = recode(
+      country_clean,
+      "USA" = "United States",
+      "US" = "United States",
+      "UK" = "United Kingdom",
+      "Czech Republic" = "Czechia",
+      "Republic of the Congo" = "Congo",
+      "Democratic Republic of the Congo" = "DR Congo",
+      .default = country_clean
+    )
+  )
+
+lookup_clean <- country_region_lookup %>%
+  mutate(country_clean = str_squish(country_api))
+
+plastic_with_region <- plastic_data_clean %>%
+  left_join(
+    lookup_clean %>% select(country_clean, region, population),
+    by = "country_clean"
+  )
+
+get_GDP <- function (country, key = api_key) {
+  
+  url <- glue(
+    "https://api.api-ninjas.com/v1/gdp?country={country}&year=;X-Api-Key={key}"
+    )
+  my_data <- safely(fromJSON)(url)
+  if (is.null(my_data$result)) {
+    return(NA)
+  } else {
+    return(my_data$result)
+  }
+}
+
+countries <-unique(plastics$country)
+results <- map(countries, get_GDP)
+
+bad_countries <- countries[map_lgl(results, ~ length(.x) == 0 || (length(.x) == 1 && is.na(.x)))]
+
+bad_country_code <- c("BF","CI","HK","ZA","LK","TW","AE","GB","US","SV","KR","GB")
+
+results_2 <- map(bad_country_code, get_GDP)
+
+mod_df <- plastics[!(plastics$country %in% bad_countries), ]
+
+results <- map(unique(mod_df$country), get_GDP)
+
+total_results <- bind_rows(results, results_2)
+
+tr_2019 <- total_results[total_results$year %in% c(2019), ]
+
+plastic_cols <- c(
+  "hdpe",
+  "ldpe",
+  "o",
+  "pet",
+  "pp",
+  "ps",
+  "pvc"
+)
+dominant_df <- plastics |>
+  filter(year == 2019) |>
+  group_by(country) |>
+  summarize(
+    across(all_of(plastic_cols), ~ sum(.x, na.rm = TRUE)),
+    .groups = "drop"
+  ) |>
+  rowwise() |>
+  mutate(
+    dominant_type = plastic_cols[which.max(c_across(all_of(plastic_cols)))],
+    iso = countrycode(country, "country.name", "iso3c")
+  ) |>
+  ungroup()
+
+tr_2019_small <- tr_2019 |>
+  dplyr::select(1, gdp_per_capita_nominal) |>
+  rename(iso = 1) |>
+  distinct(iso, .keep_all = TRUE)
+
+dominant_gdp <- dominant_df |>
+  inner_join(tr_2019_small, by = "iso") |>
+  mutate(
+    gdp_group = case_when(
+      gdp_per_capita_nominal < 1200 ~ "Low",
+      gdp_per_capita_nominal < 14000 ~ "Middle",
+      TRUE ~ "High"
+    ),
+    gdp_group = factor(gdp_group, levels = c("Low", "Middle", "High"))
+  )
+
+bar_data <- dominant_gdp |>
+  count(gdp_group, dominant_type)
+```
+
+## Column {width=50%}
+
+### How does a country’s GDP status relate to its dominant plastic type?
+
+```{r}
+ggplot(bar_data,
+       aes(axis1 = gdp_group, axis2 = dominant_type, y = n)) +
+  geom_alluvium(aes(fill = dominant_type), width = 1/12) +
+  geom_stratum(width = 1/12, fill = "grey90", color = "grey40") +
+  geom_text(stat = "stratum", aes(label = after_stat(stratum))) +
+  scale_fill_manual(values = c(
+    "#4FC1E9","#ED5565","#FFCE54","#48CFAD",
+    "#AC92EC","#5D9CEC","#A0D468"
+  )) +
+  labs(
+    title = "Flow of Countries from GDP Group to Dominant Plastic Type",
+    subtitle = "Width of flows represents number of countries",
+    x = "",
+    y = "Number of Countries",
+    fill = "Plastic Type",
+    alt = "Alluvial plot showing the flow of countries from GDP groups (low, middle, high) to their dominant plastic types."
+    ) +
+  theme_classic(base_size = 10.5)
+```
+
+### Bottom Left Tabset
+
+::: {.panel-tabset}
+
+## Data View
+Here is where your primary data visualization would live.
+
+## Summary
+A brief textual summary of the data shown in the first tab.
+
+:::
+
+## Column {width=50%}
+
+### Right Side Tabset
+
+::: {.panel-tabset}
+
+## Metrics
+* **Growth:** +12%
+* **Churn:** -2%
+* **Retention:** 88%
+
+## Settings
+Configuration options or metadata for the dashboard could go here.
+
+:::
+
+### Footer Information
+This card sits at the bottom of the second column, balancing the layout.
